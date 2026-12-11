@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:23253:23253"
+    volumes:
+      - preview:/data
+volumes:
+  preview:
