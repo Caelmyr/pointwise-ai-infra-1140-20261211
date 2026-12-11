@@ -13,6 +13,12 @@ PYTHONPATH=src python3 -m filmrack fuzz --seed 39 --rounds 30
 
 已安装 pytest 时另可运行 `PYTHONPATH=src pytest -q`。
 
+端到端复核（CLI 分片/重启、两种挂接策略、双读者保护和 HTTP 拒绝，全部以 `python3 -I` 隔离运行）：
+
+```sh
+scripts/verify.sh
+```
+
 ## 环仓入口
 
 `demo` 在独立内存柜里接收滤片、签出材料、挂到物理环仓并领取实读回执。磁盘例程：

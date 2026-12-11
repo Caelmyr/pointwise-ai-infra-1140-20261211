@@ -55,3 +55,16 @@ class TestTrays(Lab):
         self.assertEqual(
             (current["first"], current["value"], current["write_count"]), (6, 6, 2)
         )
+
+    def test_editor_waits_for_undelivered_mount_byte_then_accepts_change(self):
+        self.declare()
+        self.prepare((6, 6, 8))
+        self.mount()
+        self.fails("cell-busy", "edit", tray="preview", request="gain", value=9)
+        # Same-value calibration remains available while reads are outstanding.
+        hold = self.call("edit", tray="preview", request="hold", value=6)
+        self.assertFalse(hold["changed"])
+        self.pull(1, 1, request="middle")
+        gain = self.call("edit", tray="preview", request="gain", value=9)
+        self.assertTrue(gain["changed"])
+        self.assertEqual(self.call("cells", tray="preview")["cells"], "06090800")

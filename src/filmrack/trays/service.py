@@ -45,7 +45,19 @@ def overlay(tx, tray, writes):
 
 
 def edit_guard(tx, tray, slot, old, value):
-    """The calibration editor has exclusive ownership of its cell."""
+    """The calibration editor owns its cell, but a cell still backing an
+    undelivered mount byte may only keep its current value.
+    """
+    if value == old:
+        return None
+    from filmrack.mapping.service import pending_cells
+
+    demand(
+        slot not in pending_cells(tx, tray),
+        "cell-busy",
+        "Editor cell still has undelivered reads; calibration must wait",
+        409,
+    )
     return None
 
 

@@ -26,6 +26,17 @@ class TestMapping(Lab):
             "no-layout", "mount", tray="preview", reader="gpu", capture="film", start=0
         )
         self.assertEqual(self.call("all-views", tray="preview")["views"], [])
+        report = self.call(
+            "layouts", tray="preview", reader="gpu", capture="film", start=0
+        )
+        # Gather-disabled devices only see direct, single-burst layouts.
+        self.assertTrue(report["candidates"])
+        self.assertTrue(
+            all(not row["gather"] for row in report["candidates"])
+        )
+        self.assertTrue(
+            all(row["editor_shared"] for row in report["candidates"])
+        )
 
     def test_layout_query_does_not_change_ring(self):
         config = self.declare()
@@ -83,4 +94,44 @@ class TestMapping(Lab):
         self.assertEqual(result["mount"], installed["stamp"])
         self.assertEqual(
             self.call("reader-state", tray="preview", reader="gpu")["count"], 3
+        )
+
+    def test_new_mount_cannot_overwrite_cells_with_pending_reads(self):
+        self.declare()
+        self.prepare((6, 6, 8))
+        self.mount(reader="first")
+        self.pull(0, 1, request="head", reader="first")
+        self.prepare((7, 7, 7), capture="other")
+        report = self.call(
+            "layouts", tray="preview", reader="second", capture="other", start=0
+        )
+        # Cells 1 and 2 still back undelivered bytes of the first mount.
+        self.assertEqual(report["protected"], [1, 2])
+        self.assertTrue(any(row["blocked"] for row in report["candidates"]))
+        self.fails(
+            "no-layout",
+            "mount",
+            tray="preview",
+            reader="second",
+            capture="other",
+            start=0,
+        )
+        for offset, request in ((1, "mid"), (2, "tail")):
+            self.pull(offset, 1, request=request, reader="first")
+        mounted = self.call(
+            "mount",
+            tray="preview",
+            reader="second",
+            capture="other",
+            start=0,
+        )
+        # Every protected cell is released: any rotation may be chosen, and the
+        # three mounted cells now hold the new filter's bytes.
+        live = self.call("cells", tray="preview")["cells"]
+        self.assertEqual(
+            "".join(live[2 * slot : 2 * slot + 2] for slot in mounted["view"]),
+            "070707",
+        )
+        self.assertEqual(
+            self.call("mounting", tray="preview", reader="second"), mounted
         )

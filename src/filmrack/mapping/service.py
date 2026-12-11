@@ -18,27 +18,56 @@ def mounts(tx, tray):
     return tx.list("mount", tray)
 
 
+def pending_cells(tx, tray):
+    """Physical cells still backing undelivered bytes of some mount."""
+    protected = set()
+    for view in mounts(tx, tray):
+        reader = view["reader"]
+        state = tx.get("reader", tray, reader)
+        done = set(state["done"]) if state else set()
+        protected.update(
+            slot
+            for logical, slot in enumerate(view["view"])
+            if logical not in done
+        )
+    return protected
+
+
 def admissible(config, slots, data, cells):
     slot = config["editor"]
     return slot not in slots or data[slots.index(slot)] == cells[slot]
 
 
-def options(config, data, cells):
+def blocked_slots(slots, data, cells, protected):
+    return sorted(
+        slot
+        for slot, item in zip(slots, data)
+        if slot in protected and cells[slot] != item
+    )
+
+
+def options(config, data, cells, protected=None):
+    protected = protected or frozenset()
     width = len(data)
     if width > config["size"]:
         return
     for first in range(config["size"]):
         span = positions(first, width, config["size"])
         direct = first + width <= config["size"]
-        if (direct or config["gather"]) and admissible(config, span, data, cells):
+        if (
+            (direct or config["gather"])
+            and admissible(config, span, data, cells)
+            and not blocked_slots(span, data, cells, protected)
+        ):
             yield span
 
 
-def choose(tx, config, material, cells):
-    """Existing stations choose the first physically readable mounting."""
-    first = next(options(config, material, cells), None)
+def choose(tx, tray, config, material, cells):
+    """Pick the first physically readable mounting with no protected cell."""
+    protected = pending_cells(tx, tray)
+    first = next(options(config, material, cells, protected), None)
     if first is None:
-        raise Trouble("no-layout", "No physical mounting fits the filter")
+        raise Trouble("no-layout", "No safe physical mounting fits the filter")
     return first
 
 
@@ -51,7 +80,14 @@ def mount(tx, body):
     tile = available(tx, capture, start)
     material = bytes.fromhex(tile["hex"])
     cells = bytes.fromhex(live_cells(tx, tray)["cells"])
-    slots = choose(tx, config, material, cells)
+    protected = pending_cells(tx, tray)
+    slots = choose(tx, tray, config, material, cells)
+    demand(
+        not blocked_slots(slots, material, cells, protected),
+        "cell-busy",
+        "Mount would rewrite a cell with undelivered bytes",
+        409,
+    )
     item = mount_value(config, reader, tile, slots)
     overlay(tx, tray, zip(slots, material))
     tx.put("mount", tray, reader, item)
@@ -73,11 +109,24 @@ def layouts(tx, body):
     config = read_config(tx, tray)
     material = bytes.fromhex(available(tx, capture, start)["hex"])
     cells = bytes.fromhex(live_cells(tx, tray)["cells"])
-    candidates = [
-        reads(config, slots, material, cells)
-        for slots in options(config, material, cells)
-    ]
-    return {"tray": tray, "width": len(material), "candidates": candidates}
+    protected = pending_cells(tx, tray)
+    candidates = []
+    if len(material) <= config["size"]:
+        for first in range(config["size"]):
+            slots = positions(first, len(material), config["size"])
+            direct = first + len(material) <= config["size"]
+            if not (direct or config["gather"]):
+                continue
+            item = reads(config, slots, material, cells)
+            item["gather"] = not direct
+            item["blocked"] = blocked_slots(slots, material, cells, protected)
+            candidates.append(item)
+    return {
+        "tray": tray,
+        "width": len(material),
+        "protected": sorted(protected),
+        "candidates": candidates,
+    }
 
 
 def all_views(tx, body):

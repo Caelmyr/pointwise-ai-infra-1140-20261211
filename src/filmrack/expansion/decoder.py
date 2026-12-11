@@ -3,10 +3,22 @@ from filmrack.expansion.contracts import command_offsets
 
 
 def legacy_copy(output, origins, distance, count, span):
+    """Expand an FV1 backreference without re-reading freshly emitted bytes."""
     picked = output[len(output) - distance :][:count]
     roots = origins[len(origins) - distance :][:count]
     output.extend(picked)
     origins.extend({"wire": span, "literal": root["literal"]} for root in roots)
+
+
+def overlap_copy(output, origins, distance, count, span):
+    """FV1 `01 d k`: look back `distance` bytes on the live output, one byte
+    at a time, so bytes emitted by this same command may be referenced again.
+    """
+    for _ in range(count):
+        anchor = len(output) - distance
+        value = output[anchor]
+        output.append(value)
+        origins.append({"wire": span, "literal": origins[anchor]["literal"]})
 
 
 def token_rows(frame):
@@ -27,7 +39,7 @@ def token_rows(frame):
         index = end
 
 
-def expand(frame, copy=legacy_copy):
+def expand(frame, copy=overlap_copy):
     output = bytearray()
     origins = []
     for opcode, args, span in token_rows(frame):

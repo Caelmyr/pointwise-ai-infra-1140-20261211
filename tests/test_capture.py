@@ -1,6 +1,12 @@
+from filmrack.contracts import Trouble
+from filmrack.station import Station
 from filmrack.workload import frame
 
 from tests import Lab
+
+ESCAPE_TAPE = bytes.fromhex(
+    "7e465601007d5e0003007d5e010102f94f7e"
+)
 
 
 class TestCapture(Lab):
@@ -81,3 +87,113 @@ class TestCapture(Lab):
         self.assertEqual(
             self.call("feed-receipt", capture="film", request="first"), row
         )
+
+    def test_splitting_after_each_escape_byte_keeps_one_trusted_frame(self):
+        reference = self._publish(ESCAPE_TAPE)
+        escape_points = [i for i, value in enumerate(ESCAPE_TAPE) if value == 0x7D]
+        self.assertEqual(escape_points, [5, 10])
+        for cut in escape_points:
+            with self.subTest(cut=cut):
+                station = Station(":memory:")
+                try:
+                    call = station.dispatch
+                    call("begin", {"capture": "film"})
+                    call(
+                        "feed",
+                        {
+                            "capture": "film",
+                            "request": "head",
+                            "offset": 0,
+                            "hex": ESCAPE_TAPE[:cut].hex(),
+                        },
+                    )
+                    call(
+                        "feed",
+                        {
+                            "capture": "film",
+                            "request": "tail",
+                            "offset": cut,
+                            "hex": ESCAPE_TAPE[cut:].hex(),
+                        },
+                    )
+                    state = call("seal", {"capture": "film"})
+                    self.assertEqual(state["offset"], len(ESCAPE_TAPE))
+                    self.assertEqual(state["trusted"], 1)
+                    tile = call("publish", {"capture": "film", "start": 0})
+                    self.assertEqual(tile, reference)
+                    raw = call(
+                        "raw-range",
+                        {
+                            "capture": "film",
+                            "start": 0,
+                            "length": len(ESCAPE_TAPE),
+                        },
+                    )
+                    self.assertEqual(raw["hex"], ESCAPE_TAPE.hex())
+                finally:
+                    station.close()
+
+    def test_restarted_station_replays_receipts_and_same_trusted_frame(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            db = str(Path(folder) / "cabinet.sqlite")
+            cut = ESCAPE_TAPE.index(0x7D)
+            first = Station(db)
+            try:
+                first.dispatch("begin", {"capture": "film"})
+                head = first.dispatch(
+                    "feed",
+                    {
+                        "capture": "film",
+                        "request": "head",
+                        "offset": 0,
+                        "hex": ESCAPE_TAPE[:cut].hex(),
+                    },
+                )
+            finally:
+                first.close()
+            resumed = Station(db)
+            try:
+                progress = resumed.dispatch("capture-state", {"capture": "film"})
+                self.assertEqual(progress["offset"], cut)
+                tail = resumed.dispatch(
+                    "feed",
+                    {
+                        "capture": "film",
+                        "request": "tail",
+                        "offset": cut,
+                        "hex": ESCAPE_TAPE[cut:].hex(),
+                    },
+                )
+                resumed.dispatch("seal", {"capture": "film"})
+                tile = resumed.dispatch(
+                    "publish", {"capture": "film", "start": 0}
+                )
+                self.assertEqual(tile["hex"], "7e7e7e")
+                self.assertEqual(tile["frame"], [0, len(ESCAPE_TAPE)])
+                # The original head receipt survives in a fresh process view.
+                self.assertEqual(
+                    resumed.dispatch(
+                        "feed-receipt",
+                        {"capture": "film", "request": "head"},
+                    ),
+                    head,
+                )
+                self.assertIsNotNone(tail)
+                raw = resumed.dispatch(
+                    "raw-range",
+                    {
+                        "capture": "film",
+                        "start": 0,
+                        "length": len(ESCAPE_TAPE),
+                    },
+                )
+                self.assertEqual(raw["hex"], ESCAPE_TAPE.hex())
+            finally:
+                resumed.close()
+
+    def _publish(self, tape):
+        self.input(tape)
+        return self.call("publish", capture="film", start=0)
